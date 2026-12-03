@@ -13,7 +13,7 @@ Mean per-class top-1 accuracy (%). CZSL uses the unseen-only cohort.
 | [CUB](configs/CUB.json) | 94.3 | 89.2 | 84.8 | 87.0 |
 | [SUN](configs/SUN.json) | 83.9 | 68.9 | 59.0 | 63.6 |
 
-**Density, graph, Atlas, and routing hyperparameters are screened on validation folds formed from held-out seen training classes.** The final routing settings are selected on separate confirmation folds and frozen before official evaluation. Table II reuses the geometry and Atlas settings selected by official CZSL and GZSL scores in the earlier comparison of the validation-screened shortlist and a fixed reference.
+**Density, graph, Atlas, and routing hyperparameters are screened on validation folds formed from held-out seen training classes.** The final routing settings are selected on separate confirmation folds and frozen before official evaluation. 
 
 Run `python -m dgeorank config CUB` to inspect the saved settings.
 
