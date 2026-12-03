@@ -1,5 +1,3 @@
-"""Regression tests for the public inference path."""
-
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest

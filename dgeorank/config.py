@@ -1,5 +1,3 @@
-"""Benchmark settings recorded for the two evaluation protocols."""
-
 from dataclasses import dataclass
 from pathlib import Path
 import json

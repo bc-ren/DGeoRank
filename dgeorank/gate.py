@@ -1,5 +1,3 @@
-"""Seen-class centroids and training-calibrated group routing."""
-
 from dataclasses import dataclass
 
 import numpy as np
@@ -26,8 +24,6 @@ class GroupOdds:
             mass = np.zeros(len(y))
             for side in (s_true, ~s_true):
                 mass[side] = 0.5 * class_weights(y[side])
-            # A small positive weight gives an odds estimate even when a CAL
-            # fold lacks correct candidates from one group.
             score.append(features)
             target.append(s_true.astype(np.float64))
             weight.append(mass * (good + 0.025) / len(blocks))
@@ -108,7 +104,6 @@ def density_context(dist, offset, n_train):
 
 
 def midpoint(score):
-    """Find the midpoint of the two score means at a one-dimensional variance split."""
     x=np.sort(np.asarray(score,dtype=np.float64))
     n=len(x)
     assert n>=10 and np.isfinite(x).all()

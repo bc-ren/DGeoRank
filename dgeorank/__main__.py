@@ -1,5 +1,3 @@
-"""Evaluate DGeoRank or display a benchmark configuration."""
-
 import argparse
 from dataclasses import replace
 import json
@@ -32,7 +30,6 @@ def ausuc(labels, seen, result):
     sw = result["seen_candidate"]
     u = result["novel_candidate"]
     odds = result["odds"]
-    # Move ties resolved in favor of the seen candidate past that score.
     events = np.where(sw < result["primary"], np.nextafter(odds, np.inf), odds)
     mass = np.zeros((len(labels), 2))
     mass[known, 0] = class_weights(labels[known]) * (sw[known] == labels[known])
@@ -87,16 +84,16 @@ def evaluate(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
-    config = commands.add_parser("config", help="show the saved benchmark settings")
+    config = commands.add_parser("config")
     config.add_argument("dataset", choices=DATASETS)
-    run = commands.add_parser("evaluate", help="fit on TRAIN and evaluate the official test cohort")
+    run = commands.add_parser("evaluate")
     run.add_argument("dataset", choices=DATASETS)
     run.add_argument("protocol", choices=PROTOCOLS)
     run.add_argument("--data", type=Path, required=True)
     run.add_argument("--predictions", type=Path)
-    run.add_argument("--routing", type=Path, help="override the saved GZSL gate with a TRAIN fit")
+    run.add_argument("--routing", type=Path)
     run.add_argument("--threads", type=int, default=1)
     run.add_argument("--without-atlas", action="store_true")
     run.add_argument("--compare-readouts", action="store_true")

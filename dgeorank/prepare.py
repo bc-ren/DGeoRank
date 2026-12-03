@@ -1,5 +1,3 @@
-"""Extract the frozen ViT-B/16 feature views for one benchmark split."""
-
 import argparse
 from hashlib import file_digest
 from pathlib import Path
@@ -71,7 +69,6 @@ def pool_spatial(tokens, cls):
 
 @torch.inference_mode()
 def extract_batch(model, processor, crop, images, device):
-    # The whole-image view uses the original stretch-resize path.
     resized = processor(images=images, size={"height": 384, "width": 384},
                         return_tensors="pt")["pixel_values"].to(device)
     hidden = model(pixel_values=resized, output_hidden_states=True, interpolate_pos_encoding=True).hidden_states
@@ -132,7 +129,7 @@ def prepare(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("dataset", choices=DATASETS)
     for name in ("splits", "images", "backbone", "out"):
         parser.add_argument("--" + name, type=Path, required=True)

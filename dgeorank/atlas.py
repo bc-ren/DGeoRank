@@ -1,5 +1,3 @@
-"""Two-component visual density transfer and shared-edge reranking."""
-
 from dataclasses import dataclass
 
 import numpy as np
@@ -57,7 +55,6 @@ class Atlas:
         return np.einsum("ck,ckd->cd", np.exp(self.log_weights), self.means)
 
     def score(self, x):
-        """Gaussian-mixture log densities up to a common class-independent term."""
         q = np.asarray(x, dtype=np.float64) / np.sqrt(self.variance)
         m = self.means.reshape(-1, x.shape[1]).astype(np.float64) / np.sqrt(self.variance)
         evidence = q @ m.T - .5*np.einsum("ij,ij->i", m, m)
@@ -65,7 +62,6 @@ class Atlas:
 
 
 def fit_atlas(z, y, source, novel, gram):
-    """Transfer mixture statistics using only images from the source classes."""
     source, novel = np.asarray(source), np.asarray(novel)
     idx = np.searchsorted(source, y)
     if len(y) == 0 or np.any(idx == len(source)) or not np.array_equal(source[idx], y):
@@ -112,7 +108,6 @@ def fit_atlas(z, y, source, novel, gram):
 
 
 def empirical_atlas(z, labels, classes, covariance):
-    """Build two per-class components from real FIT data in the common chart."""
     idx = np.searchsorted(classes, labels)
     count = np.bincount(idx, minlength=len(classes))
     if (count < 2).any() or not np.array_equal(classes[idx],labels):

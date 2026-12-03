@@ -1,8 +1,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Each coordinate is sorted once. The knot sweep has the same right-closed
- * search rule and linear tails as numpy.searchsorted(..., side="right"). */
 void warp_sorted(size_t rows, size_t dims, size_t knots,
                  const double *sorted, const int64_t *order,
                  const double *quantiles, const double *grid,

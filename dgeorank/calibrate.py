@@ -1,5 +1,3 @@
-"""Refit the reported routing policy using class-disjoint TRAIN folds."""
-
 import argparse
 from dataclasses import asdict
 import json
@@ -108,7 +106,6 @@ def harmonic(s,u):
 
 
 def endpoint(score,sw,uw,primary,truth,seen,cut):
-    """Use final unseen nominations for evaluation and primary nominations for tie handling."""
     side=np.isin(truth,seen)
     route=trigger(score,cut,sw,primary)
     stats=[]
@@ -128,7 +125,6 @@ def endpoint(score,sw,uw,primary,truth,seen,cut):
 
 
 def calibration(blocks,law,weights):
-    """Fit the exact baseline and the lower-tail-aware cutoff on labeled TRAIN only."""
     base=calibrate(blocks,law,(0.,))[0.]
     odds=[law.log_odds(b[0]) for b in blocks]
     center=float(np.median([midpoint(r) for r in odds]))
@@ -168,7 +164,7 @@ def fit_routing(dataset, path, threads):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("dataset", choices=DATASETS)
     parser.add_argument("--data", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)

@@ -1,5 +1,3 @@
-"""Fit on seen images and recognize an unlabeled evaluation cohort."""
-
 from dataclasses import dataclass
 
 import numpy as np

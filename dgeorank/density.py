@@ -1,5 +1,3 @@
-"""Semantic transfer and likelihoods of class-conditional visual densities."""
-
 import ctypes
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -92,7 +90,6 @@ def sem_kernel(a, profile):
 
 
 def regression(grids, counts, all_cosines, seen):
-    """Kernel regression of quantile functions, with hyperparameters from exact class LOO."""
     n, d, q = grids.shape
     scale = np.square(grids.mean(2) - grids.mean((0, 2))).mean()
     cov = np.clip(all_cosines[np.ix_(seen, seen)], -1, 1)
@@ -126,7 +123,6 @@ def regression(grids, counts, all_cosines, seen):
 
 
 def monotone(grids):
-    """Project each grid's slope increments away from zero before inversion."""
     slope = np.diff(grids, axis=-1) / np.diff(NORMAL_GRID)
     slope = np.maximum(slope, 0.07)
     added = np.cumsum(slope * np.diff(NORMAL_GRID), axis=-1)
@@ -137,7 +133,6 @@ def monotone(grids):
 
 @lru_cache(maxsize=1)
 def warp_function():
-    # The dynamic loader retains the mapping after its temporary path is removed.
     with TemporaryDirectory(prefix="dgeorank-quantile-") as tmp:
         mac = sys.platform == "darwin"
         output = Path(tmp) / ("warp.dylib" if mac else "warp.so")
@@ -209,7 +204,6 @@ class Distribution:
 
 
 def matched_gaussian_grids(grids):
-    """Match the exact first two moments of the piecewise-linear Gaussian transport."""
     knots = NORMAL_GRID
     boundary = np.r_[-np.inf, knots[1:-1], np.inf]
     phi = np.exp(-0.5 * np.square(boundary)) / np.sqrt(2 * np.pi)
@@ -251,7 +245,6 @@ def view_evidence(bank, spaces, distributions, span, *, atlas_order=False):
             model.score(x / scale)[0] + np.log(.20) - x.shape[1] * np.log(scale)
             for scale in (.83 ** span, 1.20 ** span)
         )
-        # Preserve the order used by the two archived readouts.
         terms = (central, low, high) if atlas_order else (low, central, high)
         mixture = logsumexp(np.stack(terms), axis=0)
         score = rank_rows(mixture)

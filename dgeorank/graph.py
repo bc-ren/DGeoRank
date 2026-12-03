@@ -1,5 +1,3 @@
-"""Visual coordinates, self-tuned affinities and class-anchor paths."""
-
 from dataclasses import dataclass
 
 import numpy as np
@@ -54,7 +52,6 @@ def graph_coordinates(bank, spaces):
 
 
 def neighbors(x, reference, k, identical=False):
-    """Exact Euclidean kNN with bounded scratch space and an optional self exclusion."""
     if not 0 < k < len(reference) or identical and len(x) != len(reference):
         raise ValueError("Invalid number of neighbors or self-query")
     dist = np.empty((len(x), k), dtype=np.float32)
@@ -77,7 +74,6 @@ def neighbors(x, reference, k, identical=False):
 
 
 def graph_from_neighbors(index, distance, count, mutual=False):
-    """Self-tuned sparse affinity graph with squared Euclidean distances."""
     if not 0 < count <= distance.shape[1] or index.shape != distance.shape:
         raise ValueError("Invalid row-aligned kNN results")
     near = index[:, :count]
@@ -91,14 +87,12 @@ def graph_from_neighbors(index, distance, count, mutual=False):
 
 
 def diffuse(graph, base, strength, anchor=None, tolerance=2e-8):
-    """Screened graph-Laplacian solve by a contracting fixed-point iteration."""
     if strength < 0:
         raise ValueError("Expected nonnegative graph strength")
     signal = np.asarray(base, dtype=np.float64)
     if strength == 0:
         return signal.copy()
     degree = np.asarray(graph.sum(1)).ravel()
-    # Estimate the average degree only once so the hyperparameter has a stable interpretation.
     scale = strength / max(1e-8, degree.mean())
     pin = np.ones(len(degree)) if anchor is None else np.asarray(anchor, dtype=np.float64)
     if pin.shape != degree.shape or (pin <= 0).any():
@@ -133,7 +127,6 @@ def margin(probability):
 
 
 def confidence_ranks(raw, density, preference):
-    """Each column ranks query regions as plausible anchors for one candidate."""
     if raw.shape != density.shape or raw.shape[1] < 2:
         raise ValueError("Anchor evidence needs at least two aligned candidates")
     ordered = np.partition(raw, -2, axis=1)[:, -2:]
@@ -151,8 +144,6 @@ def choose_anchors(raw, density, graph, count, preference, diverse):
     merit, margin = confidence_ranks(raw, density, preference)
     all_anchors = []
     for c in range(raw.shape[1]):
-        # Positive comparisons have priority. Near-ties can supply anchors
-        # when the current likelihood has no strong seed for a class.
         priority = merit[:, c] + np.where(margin[:, c] >= 0, 0.12, 0.0)
         order = np.argsort(-priority, kind="stable")
         restricted = np.zeros(len(raw), dtype=bool)
@@ -170,7 +161,6 @@ def choose_anchors(raw, density, graph, count, preference, diverse):
 
 
 def path_evidence(graph, anchors, exponent):
-    """Solve one multi-source shortest-path problem per candidate."""
     if exponent <= 0:
         raise ValueError("Positive edge-cost exponent expected")
     distance = graph.copy().astype(np.float64)
@@ -179,7 +169,6 @@ def path_evidence(graph, anchors, exponent):
     finite = np.isfinite(length)
     farthest = np.where(finite, length, 0).max(1)[:, None]
     length = np.where(finite, length, farthest + 1)
-    # Bounded response to very short paths. Ranking is preserved at equal unary evidence.
     return -np.log1p(length)
 
 
@@ -195,7 +184,6 @@ def fuse(raw, path, weight):
 
 
 def anchor_budget(n_images, n_candidates, fraction):
-    """Cap the anchor set using the size of the unlabeled cohort."""
     return min(20, max(1, int(np.ceil(fraction * n_images / n_candidates))))
 
 
