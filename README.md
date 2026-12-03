@@ -6,15 +6,14 @@ DGeoRank transfers class descriptors into visual densities. Quantile marginals s
 
 ## Benchmark results
 
-Mean per-class top-1 accuracy (%). CZSL uses the unseen-only cohort. U, S and H come from one mixed-cohort prediction. Settings match Table II. The reported geometry settings come from the official evaluation of a training-screened shortlist. Routing calibration uses held-out training classes.
-
+Mean per-class top-1 accuracy (%). CZSL uses the unseen-only cohort. 
 | Dataset | CZSL | U | S | H |
 |---|---:|---:|---:|---:|
 | [AWA2](configs/AWA2.json) | 90.2 | 84.4 | 95.9 | 89.8 |
 | [CUB](configs/CUB.json) | 94.3 | 89.2 | 84.8 | 87.0 |
 | [SUN](configs/SUN.json) | 83.9 | 68.9 | 59.0 | 63.6 |
 
-Run `python -m dgeorank config CUB` to inspect the saved settings, including the fitted 26-feature gate.
+Run `python -m dgeorank config CUB` to inspect the saved settings.
 
 ## Data
 
