@@ -1,0 +1,8 @@
+numpy>=2,<3
+scipy>=1.12,<2
+threadpoolctl>=3.5,<4
+torch>=2.4
+torchvision
+Pillow>=10.4
+transformers>=4.48,<6
+huggingface_hub>=0.34

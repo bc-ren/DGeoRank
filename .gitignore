@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store
+.pytest_cache/
+backbone/
+data/
+images/
+splits/
+runs/
+*.npz
+*.npy
+*.safetensors
