@@ -12,12 +12,13 @@ from scipy.linalg import cho_factor, cho_solve, eigh, solve, svd
 from scipy.special import logsumexp, ndtr, ndtri
 from scipy.stats import rankdata
 
+from . import defaults
 from .graph import rank_rows
 
 VIEWS = ("foreground_patch", "cls_late", "foreground_residual")
-DENSITY_WEIGHTS = (.40, .40, .20)
+DENSITY_WEIGHTS = defaults.DENSITY_WEIGHTS
 SOURCE = Path(__file__).with_name("quantile_warp.c")
-NORMAL_GRID = np.array([-3.5, -2.5, -1.8, -1.2, -0.8, -0.4, 0., 0.4, 0.8, 1.2, 1.8, 2.5, 3.5])
+NORMAL_GRID = np.array(defaults.NORMAL_KNOTS)
 QUADRATURE = np.diff(np.r_[0.0, ndtr((NORMAL_GRID[:-1] + NORMAL_GRID[1:]) / 2), 1.0])
 
 
@@ -32,7 +33,7 @@ def unit_rows(values):
 @dataclass(frozen=True)
 class Geometry:
     shrinkage: float = 0.5
-    dimension: int = 128
+    dimension: int = defaults.FISHER_DIMENSION
     normalize: bool = False
 
 
@@ -85,7 +86,8 @@ def sem_kernel(a, profile):
     if profile == "hellinger":
         root = np.sqrt(np.maximum(a, 0))
         transformed = root / np.maximum(np.linalg.norm(root, axis=1, keepdims=True), 1e-8)
-        return 0.45 * (original @ original.T) + 0.55 * (transformed @ transformed.T)
+        raw_weight, root_weight = defaults.CLS_DESCRIPTOR_WEIGHTS
+        return raw_weight * (original @ original.T) + root_weight * (transformed @ transformed.T)
     return original @ original.T
 
 
@@ -98,12 +100,14 @@ def regression(grids, counts, all_cosines, seen):
     targets = grids.reshape(n, d * q)
     quadrature = np.tile(QUADRATURE, d)
     best = None
-    for band in (0.5, 2.0):
+    radial_weight = defaults.DENSITY_KERNEL_RADIAL_WEIGHT
+    angular_scale = (1 - radial_weight) / 2
+    for band in defaults.BANDWIDTH_MULTIPLIERS:
         length = median * band
-        kernel = 0.25 * (1 + cov) + 0.50 * np.exp(-distance / (2 * length))
-        for signal in (0.5, 1.5, 4.0):
+        kernel = angular_scale * (1 + cov) + radial_weight * np.exp(-distance / (2 * length))
+        for signal in defaults.SIGNAL_MULTIPLIERS:
             k_signal = max(1e-8, scale * signal)
-            for noise in (0.03, 0.15, 0.50):
+            for noise in defaults.NOISE_MULTIPLIERS:
                 matrix = k_signal * kernel + np.diag(scale * noise + 1 / counts)
                 factors = cho_factor(matrix, lower=True, check_finite=False)
                 inverse = cho_solve(factors, np.eye(n), check_finite=False)
@@ -116,7 +120,7 @@ def regression(grids, counts, all_cosines, seen):
                     best = cost, center, alpha, k_signal, length
     cost, center, alpha, signal, length = best
     cosine = np.clip(all_cosines[:, seen], -1, 1)
-    kernel = 0.25 * (1 + cosine) + 0.50 * np.exp(-np.maximum(0, 2 - 2 * cosine) / (2 * length))
+    kernel = angular_scale * (1 + cosine) + radial_weight * np.exp(-np.maximum(0, 2 - 2 * cosine) / (2 * length))
     predicted = (center + (signal * kernel) @ alpha).reshape(-1, d, q)
     predicted[seen] = grids
     return predicted, cost
@@ -124,7 +128,7 @@ def regression(grids, counts, all_cosines, seen):
 
 def monotone(grids):
     slope = np.diff(grids, axis=-1) / np.diff(NORMAL_GRID)
-    slope = np.maximum(slope, 0.07)
+    slope = np.maximum(slope, defaults.QUANTILE_MIN_SLOPE)
     added = np.cumsum(slope * np.diff(NORMAL_GRID), axis=-1)
     new = np.concatenate((np.zeros_like(grids[..., :1]), added), axis=-1)
     new += ((grids - new) @ QUADRATURE)[..., None]
@@ -168,7 +172,8 @@ class Distribution:
         points = np.asarray(points)
         empirical = np.mean(ranks, axis=0)
         empirical /= np.sqrt(np.diag(empirical)[:, None] * np.diag(empirical)[None, :])
-        correlation = 0.20 * empirical + 0.80 * np.eye(x.shape[1])
+        empirical_weight, identity_weight = defaults.COPULA_WEIGHTS
+        correlation = empirical_weight * empirical + identity_weight * np.eye(x.shape[1])
         precision = solve(correlation, np.eye(len(correlation)), assume_a="pos", check_finite=False)
         predicted, loo = regression(points, amounts, sem_kernel(descriptors, profile), seen)
         distribution = monotone(predicted)
@@ -215,7 +220,7 @@ def matched_gaussian_grids(grids):
     offset = grids[..., :-1] - slope * knots[:-1]
     mean = np.sum(slope * p1 + offset * p0, axis=-1)
     moment2 = np.sum(np.square(slope) * p2 + 2 * slope * offset * p1 + np.square(offset) * p0, axis=-1)
-    deviation = np.sqrt(np.maximum(moment2 - np.square(mean), 1e-12))
+    deviation = np.sqrt(np.maximum(moment2 - np.square(mean), defaults.MOMENT_VARIANCE_FLOOR))
     return mean[..., None] + deviation[..., None] * knots
 
 
@@ -223,8 +228,10 @@ def fit_densities(bank, labels, descriptors):
     spaces = {}
     distributions = {}
     for view, profile in zip(VIEWS, ("base", "hellinger", "base"), strict=True):
-        space = VisualSpace.fit(bank[view], labels, Geometry(shrinkage=.95))
-        distributions[view] = Distribution.fit(space.transform(bank[view]), labels, descriptors, profile, .15)
+        space = VisualSpace.fit(bank[view], labels, Geometry(shrinkage=defaults.FISHER_SHRINKAGE))
+        distributions[view] = Distribution.fit(
+            space.transform(bank[view]), labels, descriptors, profile, defaults.CLASS_SHAPE_WEIGHT
+        )
         spaces[view] = space
     return spaces, distributions
 
@@ -236,20 +243,23 @@ def gaussian_marginals(distributions):
 
 def view_evidence(bank, spaces, distributions, span, *, atlas_order=False):
     scores, typicality = [], []
+    low_weight, central_weight, high_weight = defaults.DENSITY_SCALE_WEIGHTS
+    scales = tuple(base ** span for base in defaults.DENSITY_SCALE_BASES)
     for index, view in enumerate(VIEWS):
         x = spaces[view].transform(bank[view])
         model = distributions[view]
         log_density, radius = model.score(x)
-        central = log_density + np.log(.60)
+        central = log_density + np.log(central_weight)
         low, high = (
-            model.score(x / scale)[0] + np.log(.20) - x.shape[1] * np.log(scale)
-            for scale in (.83 ** span, 1.20 ** span)
+            model.score(x / scale)[0] + np.log(weight) - x.shape[1] * np.log(scale)
+            for scale, weight in zip(scales, (low_weight, high_weight), strict=True)
         )
         terms = (central, low, high) if atlas_order else (low, central, high)
         mixture = logsumexp(np.stack(terms), axis=0)
         score = rank_rows(mixture)
         if index == 2:
-            score = .55 * score + .45 * rank_rows(-radius)
+            likelihood_weight, radius_weight = defaults.RESIDUAL_EVIDENCE_WEIGHTS
+            score = likelihood_weight * score + radius_weight * rank_rows(-radius)
         scores.append(score)
         typicality.append(mixture / x.shape[1])
     return np.stack(scores), np.stack(typicality)

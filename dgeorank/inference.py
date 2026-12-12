@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.special import softmax
 
+from . import defaults
 from .atlas import AtlasModel, refine
 from .density import aggregate_views, fit_densities, gaussian_marginals, view_evidence
 from .gate import (RADII, centroid_features, density_context, effective, fit_centroids,
@@ -42,10 +43,7 @@ class GeometryReadouts:
     graph: object
     raw: np.ndarray
     typicality: np.ndarray
-    probability: np.ndarray
-    diffused: np.ndarray
-    paths: np.ndarray
-    pooled: np.ndarray
+    logits: np.ndarray
     anchors: list
 
 
@@ -57,20 +55,16 @@ def geometry_readouts(model, bank, options):
     q, t = view_evidence(bank, model.spaces, model.densities, options.scale_span)
     raw, typicality = aggregate_views(q), aggregate_views(t)
     unary = raw[:, model.unseen]
-    probability = softmax(unary / TEMPERATURE, axis=1)
-    fidelity = .65 + .70 * margin(probability)
-    diffused = diffuse(graph, probability, options.diffusion, np.full_like(fidelity, fidelity.mean()))
     gaussian = gaussian_marginals(model.densities)
     g, gt = view_evidence(bank, model.spaces, gaussian, options.scale_span)
     count = anchor_budget(*unary.shape, options.anchor_fraction)
-    anchors = choose_anchors(aggregate_views(g)[:, model.unseen],
-                             aggregate_views(gt)[:, model.unseen], graph, count, .70, True)
-    distance_to_class = path_evidence(graph, anchors, exponent=1.5)
-    path_scores = fuse(unary, distance_to_class, weight=.40) / TEMPERATURE
-    weight = options.geodesic_weight
-    pooled = (1. - weight) * np.log(np.maximum(diffused, 1e-300)) + weight * path_scores
-    return GeometryReadouts(points, distance, graph, raw, typicality, probability,
-                            diffused, path_scores, pooled, anchors)
+    anchors = choose_anchors(
+        aggregate_views(g)[:, model.unseen], aggregate_views(gt)[:, model.unseen],
+        graph, count, preference=defaults.ANCHOR_MARGIN_WEIGHT, diverse=True
+    )
+    distance_to_class = path_evidence(graph, anchors, exponent=defaults.PATH_EXPONENT)
+    path_scores = fuse(unary, distance_to_class, weight=options.path_weight) / TEMPERATURE
+    return GeometryReadouts(points, distance, graph, raw, typicality, path_scores, anchors)
 
 
 def routing_features(model, bank, geometry):
@@ -80,16 +74,16 @@ def routing_features(model, bank, geometry):
     context, _ = unary_context(geometry.raw, geometry.typicality, model.seen, model.unseen, offset, prior)
     density = density_context(geometry.distances, offset, len(model.reference))
     seen, quality = nominations(centroid_features(bank), model.centroids, model.seen, prior)
-    features = np.column_stack((context, density, quality, novel_confidence(geometry.pooled)))
+    features = np.column_stack((context, density, quality, novel_confidence(geometry.logits)))
     return seen, features
 
 
 def predict(model, atlas, bank, geometry, atlas_options, routing=None, *, compare_readouts=False):
     stages = geometry_readouts(model, bank, geometry)
-    primary = model.unseen[stages.pooled.argmax(1)]
+    primary = model.unseen[stages.logits.argmax(1)]
     if geometry.atlas_weight:
         secondary = atlas.evidence(bank, model.spaces, model.densities, model.unseen, atlas_options)
-        novel = model.unseen[refine(stages.graph, stages.pooled, secondary, geometry, atlas_options)]
+        novel = model.unseen[refine(stages.graph, stages.logits, secondary, geometry, atlas_options)]
     else:
         novel = primary
     result = {"primary": primary, "novel_candidate": novel, "prediction": novel}
@@ -101,9 +95,14 @@ def predict(model, atlas, bank, geometry, atlas_options, routing=None, *, compar
         result.update(seen_candidate=seen, odds=odds, route_seen=route, cutoff=np.float64(cut),
                       prediction=np.where(route, seen, novel))
     if compare_readouts:
-        arms = {"unary": stages.raw[:, model.unseen],
-                "neighbor": smooth_once(stages.graph, stages.probability),
-                "diffusion": stages.diffused, "path": stages.paths, "pool": stages.pooled}
+        unary = stages.raw[:, model.unseen]
+        probability = softmax(unary / TEMPERATURE, axis=1)
+        fidelity_base, margin_weight = defaults.DIFFUSION_FIDELITY
+        fidelity = fidelity_base + margin_weight * margin(probability)
+        diffusion = diffuse(stages.graph, probability, geometry.diffusion,
+                            np.full_like(fidelity, fidelity.mean()))
+        arms = {"unary": unary, "neighbor": smooth_once(stages.graph, probability),
+                "diffusion": diffusion, "path": stages.logits}
         for name, scores in arms.items():
             labels = model.unseen[scores.argmax(1)]
             if routing is not None:

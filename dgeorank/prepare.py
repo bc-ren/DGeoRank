@@ -9,11 +9,12 @@ import torch
 from torch.nn import functional as F
 from torchvision import transforms
 
+from . import defaults
 from .config import DATASETS
 from .data import benchmark_metadata, image_path, write_npz
 
 BACKBONE_SHA = "fd4e1169c7aa6c2dbfa8a6448be13b35abc0ee256190857c90009d12c094619b"
-LAYERS = (9, 10, 11, 12)
+LAYERS = defaults.CROP_LAYERS
 
 
 def load_encoder(path, device):
@@ -39,29 +40,32 @@ def load_encoder(path, device):
 
 def crop_transform():
     return transforms.Compose([
-        transforms.Resize(439, interpolation=transforms.InterpolationMode.BILINEAR),
-        transforms.CenterCrop(384),
+        transforms.Resize(defaults.CROP_SHORT_SIDE, interpolation=transforms.InterpolationMode.BILINEAR),
+        transforms.CenterCrop(defaults.IMAGE_SIZE),
         transforms.ToTensor(),
         transforms.Normalize([.5] * 3, [.5] * 3),
     ])
 
 
 def pool_spatial(tokens, cls):
-    coords = (np.arange(24, dtype=np.float32) - 11.5) / 11.5
+    grid_width = defaults.IMAGE_SIZE // defaults.PATCH_SIZE
+    midpoint = (grid_width - 1) / 2
+    coords = (np.arange(grid_width, dtype=np.float32) - midpoint) / midpoint
     yy, xx = np.meshgrid(coords, coords, indexing="ij")
     radial = (yy * yy + xx * xx).reshape(-1)
     global_mean = cls.mean(1)
-    global_mean /= np.maximum(np.linalg.norm(global_mean, axis=1, keepdims=True), 1e-10)
+    norm = np.linalg.norm(global_mean, axis=1, keepdims=True)
+    global_mean /= np.maximum(norm, defaults.FOREGROUND_NORM_FLOOR)
     lengths = np.sqrt(np.einsum("bnd,bnd->bn", tokens, tokens))
-    affinity = np.einsum("bnd,bd->bn", tokens, global_mean) / np.maximum(lengths, 1e-10)
+    affinity = np.einsum("bnd,bd->bn", tokens, global_mean) / np.maximum(lengths, defaults.FOREGROUND_NORM_FLOOR)
     affinity -= affinity.mean(1, keepdims=True)
-    affinity /= np.maximum(affinity.std(1, keepdims=True), .02)
-    log_weight = 1.5 * affinity - .35 * radial
+    affinity /= np.maximum(affinity.std(1, keepdims=True), defaults.FOREGROUND_STD_FLOOR)
+    log_weight = defaults.FOREGROUND_CLS_WEIGHT * affinity - defaults.FOREGROUND_POSITION_WEIGHT * radial
     weight = np.exp(log_weight - log_weight.max(1, keepdims=True))
     weight /= weight.sum(1, keepdims=True)
     foreground = np.einsum("bn,bnd->bd", weight, tokens)
     return {
-        "cls_late": cls[:, 2:].mean(1).astype(np.float32),
+        "cls_late": cls[:, -defaults.LATE_CLS_LAYER_COUNT:].mean(1).astype(np.float32),
         "foreground_patch": foreground.astype(np.float16),
         "foreground_residual": (foreground - tokens.mean(1)).astype(np.float16),
     }
@@ -69,17 +73,19 @@ def pool_spatial(tokens, cls):
 
 @torch.inference_mode()
 def extract_batch(model, processor, crop, images, device):
-    resized = processor(images=images, size={"height": 384, "width": 384},
+    size = defaults.IMAGE_SIZE
+    resized = processor(images=images, size={"height": size, "width": size},
                         return_tensors="pt")["pixel_values"].to(device)
     hidden = model(pixel_values=resized, output_hidden_states=True, interpolate_pos_encoding=True).hidden_states
-    h10, h12 = (model.layernorm(hidden[i])[:, 1:] for i in (10, 12))
-    patch = ((h10 + h12) * .5).mean(dim=1).cpu().numpy()
+    first, second = (model.layernorm(hidden[i])[:, 1:] for i in defaults.WHOLE_IMAGE_PATCH_LAYERS)
+    patch = ((first + second) * .5).mean(dim=1).cpu().numpy()
 
     pixels = torch.stack([crop(image) for image in images]).to(device)
     hidden = model(pixel_values=pixels, output_hidden_states=True, interpolate_pos_encoding=True).hidden_states
     tokens = torch.stack([model.layernorm(hidden[i]) for i in LAYERS], dim=1)
     patches = F.layer_norm(tokens[:, :, 1:], (768,))
-    pooled = torch.einsum("l,blnd->bnd", patches.new_full((4,), .25), patches)
+    layer_weights = patches.new_full((len(LAYERS),), 1 / len(LAYERS))
+    pooled = torch.einsum("l,blnd->bnd", layer_weights, patches)
     cls = F.layer_norm(tokens[:, :, 0], (768,))
     return {"patch": patch, **pool_spatial(pooled.cpu().numpy(), cls.cpu().numpy())}
 

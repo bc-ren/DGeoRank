@@ -4,9 +4,10 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.special import expit, logsumexp, softmax
 
+from . import defaults
 from .graph import GRAPH_VIEWS, TEMPERATURE, class_weights, margin, rank_rows
 
-RADII = (0, 7, 15, 31)
+RADII = tuple(rank - 1 for rank in defaults.DENSITY_PROBE_RANKS)
 
 
 @dataclass(frozen=True)
@@ -26,13 +27,13 @@ class GroupOdds:
                 mass[side] = 0.5 * class_weights(y[side])
             score.append(features)
             target.append(s_true.astype(np.float64))
-            weight.append(mass * (good + 0.025) / len(blocks))
+            weight.append(mass * (good + defaults.GATE_CORRECTNESS_SMOOTHING) / len(blocks))
         x, y, w = map(np.concatenate, (score, target, weight))
         w = w / w.sum()
         if not (0 < w @ y < 1):
             raise ValueError("Group calibration requires examples in both groups")
         center = w @ x
-        scale = np.maximum(np.sqrt(w @ np.square(x - center)), 1e-6)
+        scale = np.maximum(np.sqrt(w @ np.square(x - center)), defaults.GATE_STD_FLOOR)
         z = np.c_[(x - center) / scale, np.ones(len(x))]
 
         def objective(b):
@@ -76,7 +77,7 @@ def nominations(features, centroids, seen, prior):
     rows = np.arange(len(score))
     evidence = np.column_stack((top[:, 1] - top[:, 0],
                                 top[:, 1] - logsumexp(score, axis=1) + np.log(len(seen)),
-                                np.log(np.maximum(prior[rows, index], 1e-7)),
+                                np.log(np.maximum(prior[rows, index], defaults.SEEN_NOMINATION_VOTE_FLOOR)),
                                 cosine[rows, index]))
     return seen[index], evidence
 
@@ -92,22 +93,26 @@ def unary_context(raw, typical, seen, novel, offset, prior):
     initial = margin(softmax(u / TEMPERATURE, axis=1))
     context = np.c_[offset, s.max(1)-u.max(1), s.max(1), u.max(1), typical[:, seen].max(1),
                     typical[:, novel].max(1), margin(prior), initial,
-                    np.log(np.maximum(prior.max(1), 1e-8))]
+                    np.log(np.maximum(prior.max(1), defaults.MAX_VOTE_LOG_FLOOR))]
     return context, initial
 
 
 def density_context(dist, offset, n_train):
     ratio = np.log(dist[:, RADII]) + offset
-    dimension = np.clip(2/np.maximum(np.log(dist[:, [31]]/dist[:, :31]).mean(1), .04), 4, 60)
+    farthest = defaults.NEIGHBORS - 1
+    mean_log_ratio = np.log(dist[:, [farthest]] / dist[:, :farthest]).mean(1)
+    dimension = np.clip(2 / np.maximum(mean_log_ratio, defaults.LOCAL_LOG_DISTANCE_FLOOR),
+                        *defaults.LOCAL_DIMENSION_CLIP)
     adjusted = -.50 * dimension[:, None] * ratio + np.log(n_train / len(dist))
-    return np.c_[ratio, adjusted[:, [1, 2, 3]] / 10, dimension / 20]
+    return np.c_[ratio, adjusted[:, [1, 2, 3]] / defaults.LOG_DENSITY_RATIO_DIVISOR,
+                 dimension / defaults.LOCAL_DIMENSION_DIVISOR]
 
 
 def midpoint(score):
     x=np.sort(np.asarray(score,dtype=np.float64))
     n=len(x)
     assert n>=10 and np.isfinite(x).all()
-    lower=max(1,int(np.ceil(.1*n)))
+    lower=max(1,int(np.ceil(defaults.COHORT_MIN_CLUSTER_FRACTION * n)))
     part=np.arange(lower,n-lower+1)
     pref=np.cumsum(x)
     lo=pref[part-1]/part
@@ -119,7 +124,7 @@ def midpoint(score):
 
 def normalized_scale(score):
     l,h=np.quantile(score,[.25,.75])
-    return float(max((h-l)/1.349,1e-6))
+    return float(max((h - l) / defaults.NORMAL_IQR, defaults.COHORT_IQR_SCALE_FLOOR))
 
 
 def trigger(score,cuts,seen_candidate,primary_candidate):

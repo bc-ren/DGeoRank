@@ -9,6 +9,7 @@ from .gate import GroupOdds
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 DATASETS = ("AWA2", "CUB", "SUN")
 PROTOCOLS = ("CZSL", "GZSL")
+PROFILES = ("main", "validation")
 
 
 @dataclass(frozen=True)
@@ -17,7 +18,7 @@ class Geometry:
     graph_k: int
     anchor_fraction: float
     diffusion: float
-    geodesic_weight: float
+    path_weight: float
     atlas_fraction: float
     atlas_weight: float
 
@@ -57,10 +58,16 @@ class Routing:
         return cls(gate, **data)
 
 
-def load_config(dataset):
+def load_config(dataset, profile="main"):
     if dataset not in DATASETS:
         raise ValueError(f"Unknown dataset {dataset}")
-    return json.loads((CONFIGS / f"{dataset}.json").read_text(encoding="utf-8"))
+    if profile not in PROFILES:
+        raise ValueError(f"Unknown profile {profile}")
+    folder = CONFIGS if profile == "main" else CONFIGS / profile
+    record = json.loads((folder / f"{dataset}.json").read_text(encoding="utf-8"))
+    if (record["dataset"], record["profile"]) != (dataset, profile):
+        raise ValueError("Dataset or profile does not match the configuration")
+    return record
 
 
 def settings(record, protocol):

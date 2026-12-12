@@ -47,7 +47,8 @@ def benchmark_metadata(dataset, splits):
     train = np.sort(train)
     unseen_ids = np.sort(test_unseen)
     test = np.sort(np.r_[test_seen, test_unseen])
-    seen, unseen = np.unique(labels[train]), np.unique(labels[test_unseen])
+    seen = np.unique(labels[train])
+    unseen = np.setdiff1d(np.arange(len(class_names)), seen)
     counts = [len(train), len(test_seen), len(test_unseen), len(seen), len(unseen)]
     if counts != config["counts"] or np.intersect1d(train, test).size or np.intersect1d(seen, unseen).size:
         raise ValueError("Unexpected official train, seen-test or unseen-test split")

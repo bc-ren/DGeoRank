@@ -6,7 +6,8 @@ from pathlib import Path
 import numpy as np
 from threadpoolctl import threadpool_limits
 
-from .config import DATASETS, load_config, settings
+from . import defaults
+from .config import DATASETS, PROFILES, load_config, settings
 from .data import read_cache, read_metadata
 from .density import sem_kernel
 from .gate import GroupOdds, midpoint, trigger
@@ -64,7 +65,7 @@ def calibration_blocks(bank, labels, descriptors, geometry, holdout):
         model = VisualModel.fit(known_bank, labels[fit], descriptors, seen, unseen)
         readouts = geometry_readouts(model, query, geometry)
         seen_nomination, data = routing_features(model, query, readouts)
-        primary = unseen[readouts.pooled.argmax(1)]
+        primary = unseen[readouts.logits.argmax(1)]
         blocks.append((data[cal_in_query], labels[cal], seen, seen_nomination[cal_in_query], primary[cal_in_query]))
     return blocks
 
@@ -119,7 +120,7 @@ def endpoint(score,sw,uw,primary,truth,seen,cut):
     group=np.unique(truth[hit])
     assert len(group)
     tail=np.stack([(~route[:,hit&(truth==c)]).mean(1) for c in group])
-    limit=max(1,int(np.ceil(len(group)/4)))
+    limit=max(1,int(np.ceil(len(group) * defaults.UNSEEN_TAIL_FRACTION)))
     bottom=np.sort(tail,axis=0)[:limit].mean(0)
     return np.column_stack((s,u,harmonic(s,u),bottom))
 
@@ -128,7 +129,8 @@ def calibration(blocks,law,weights):
     base=calibrate(blocks,law,(0.,))[0.]
     odds=[law.log_odds(b[0]) for b in blocks]
     center=float(np.median([midpoint(r) for r in odds]))
-    grid=np.unique(np.r_[np.quantile(np.concatenate(odds),np.linspace(.02,.98,401)),base["threshold"]])
+    quantiles = np.linspace(*defaults.THRESHOLD_QUANTILE_GRID)
+    grid = np.unique(np.r_[np.quantile(np.concatenate(odds), quantiles), base["threshold"]])
     score=np.zeros((len(grid),2))
     for (features,y,seen,sw,uw),o in zip(blocks,odds,strict=True):
         rows=endpoint(o,sw,uw,uw,y,seen,grid)
@@ -147,10 +149,10 @@ def calibration(blocks,law,weights):
     return locks,center
 
 
-def fit_routing(dataset, path, threads):
+def fit_routing(dataset, path, threads, profile="main"):
     meta = read_metadata(path, dataset)
     bank = read_cache(path / "train.npz", meta["train_ids"])
-    geometry, _, settings_ = settings(load_config(dataset), "GZSL")
+    geometry, _, settings_ = settings(load_config(dataset, profile), "GZSL")
     labels = np.searchsorted(meta["seen"], meta["train_labels"])
     descriptors = meta["descriptors"][meta["seen"]]
     with threadpool_limits(limits=threads):
@@ -166,6 +168,7 @@ def fit_routing(dataset, path, threads):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("dataset", choices=DATASETS)
+    parser.add_argument("--profile", choices=PROFILES, default="main")
     parser.add_argument("--data", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--threads", type=int, default=1)
@@ -174,7 +177,7 @@ def main():
         parser.error("threads must be positive")
     if args.out.exists():
         raise FileExistsError(args.out)
-    record = fit_routing(args.dataset, args.data, args.threads)
+    record = fit_routing(args.dataset, args.data, args.threads, args.profile)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("x", encoding="utf-8") as file:
         json.dump(record, file, indent=2, allow_nan=False)

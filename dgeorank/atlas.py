@@ -4,15 +4,16 @@ import numpy as np
 from scipy.linalg import cho_factor, cho_solve, eigh
 from scipy.special import expit, log_softmax, logsumexp
 
+from . import defaults
 from .density import VIEWS, view_evidence
 from .graph import anchor_budget, choose_anchors, path_evidence, rank_rows
 
-VISUAL_DIM = 24
-MODES = 2
+VISUAL_DIM = defaults.ATLAS_VISUAL_DIMENSION
+MODES = defaults.ATLAS_MODES
 
 
 def standardize(values):
-    return (values - values.mean(axis=1, keepdims=True)) / np.maximum(values.std(axis=1, keepdims=True), 1e-8)
+    return (values - values.mean(axis=1, keepdims=True)) / np.maximum(values.std(axis=1, keepdims=True), defaults.ROW_STD_FLOOR)
 
 
 def unit(x):
@@ -24,7 +25,8 @@ def shared_basis(x, dim, whitening):
     centered = x - center
     energy = centered.T @ centered / len(x)
     val, basis = eigh(energy, subset_by_index=(len(energy)-dim, len(energy)-1))
-    basis = basis / np.sqrt(np.maximum(val, 1e-8)+max(float(val[-1])*whitening, 1e-8))
+    floor = defaults.ATLAS_EIGENVALUE_FLOOR
+    basis = basis / np.sqrt(np.maximum(val, floor) + max(float(val[-1]) * whitening, floor))
     return center, np.ascontiguousarray(basis)
 
 
@@ -35,7 +37,7 @@ class VisualMap:
 
     @classmethod
     def fit(cls, bank, views):
-        return cls(tuple(views), tuple(shared_basis(unit(np.asarray(bank[k], dtype=np.float32)), VISUAL_DIM, .08)
+        return cls(tuple(views), tuple(shared_basis(unit(np.asarray(bank[k], dtype=np.float32)), VISUAL_DIM, defaults.ATLAS_WHITENING)
                                       for k in views))
 
     def encode(self, bank):
@@ -85,10 +87,12 @@ def fit_atlas(z, y, source, novel, gram):
     aggregate = aggregate.reshape(len(source), MODES, -1)
     fraction = (amount/count[:, None]).mean(axis=0)
     average = (aggregate/count[:, None, None]).mean(axis=0) / np.maximum(fraction[:, None], 1e-8)
-    offset = (aggregate+3.*average[None])/(amount[..., None]+3.)
+    prior_count = defaults.ATLAS_MEAN_PSEUDOCOUNT
+    offset = (aggregate + prior_count * average[None]) / (amount[..., None] + prior_count)
     centered = r-offset[idx, mode]
     v = np.einsum("i,ij,ij->j", weight, centered, centered)
-    variance = np.maximum(.76*v+.24*v.mean(), 1e-5)
+    empirical_weight, mean_weight = defaults.ATLAS_VARIANCE_WEIGHTS
+    variance = np.maximum(empirical_weight * v + mean_weight * v.mean(), defaults.ATLAS_VARIANCE_FLOOR)
     modes = center[:, None]+offset
     prior = modes.mean(axis=0)
     d = np.maximum(0., 2.-2.*gram)
@@ -98,10 +102,11 @@ def fit_atlas(z, y, source, novel, gram):
     def kernel(i, j):
         return .5*gram[np.ix_(i, j)] + .5*np.exp(-d[np.ix_(i, j)]/(2.*span))
 
-    system = kernel(source, source)+.12*np.eye(len(source))
+    system = kernel(source, source) + defaults.ATLAS_MIXTURE_TRANSFER_RIDGE * np.eye(len(source))
     weights = cho_solve(cho_factor(system, lower=True, check_finite=False), kernel(source, novel), check_finite=False).T
     shapes = (weights @ (modes-prior).reshape(len(source), -1)).reshape(len(novel), MODES, -1)+prior
-    logw = np.log((amount+2.)/(count[:, None]+4.))
+    prior_mass = defaults.ATLAS_WEIGHT_PSEUDOCOUNT
+    logw = np.log((amount + prior_mass) / (count[:, None] + MODES * prior_mass))
     average_logw = logw.mean(axis=0)
     log_weights = log_softmax(average_logw+weights @ (logw-average_logw), axis=1)
     return Atlas(shapes.astype(np.float32), log_weights.astype(np.float32), variance.astype(np.float32))
@@ -119,15 +124,17 @@ def empirical_atlas(z, labels, classes, covariance):
     _, vec = eigh(cov,subset_by_index=(len(cov)-1,len(cov)-1))
     sign = np.copysign(1.,vec[np.abs(vec).argmax(),0])
     mode = (sign*residual @ vec[:,0] >= 0).astype(np.int64)
-    group = 2*idx+mode
-    amount = np.bincount(group,minlength=2*len(classes)).reshape(-1,2)
-    agg = np.zeros((2*len(classes),z.shape[1]))
+    group = MODES * idx + mode
+    amount = np.bincount(group, minlength=MODES * len(classes)).reshape(-1, MODES)
+    agg = np.zeros((MODES * len(classes), z.shape[1]))
     np.add.at(agg,group,residual)
-    agg = agg.reshape(len(classes),2,-1)
+    agg = agg.reshape(len(classes), MODES, -1)
     share = (amount/count[:,None]).mean(axis=0)
     offset = (agg/count[:,None,None]).mean(axis=0)/np.maximum(share[:,None],1e-8)
-    modes = centers[:,None]+(agg+3*offset[None])/(amount[...,None]+3)
-    logp = np.log((amount+2.)/(count[:,None]+4.))
+    prior_count = defaults.ATLAS_MEAN_PSEUDOCOUNT
+    modes = centers[:, None] + (agg + prior_count * offset[None]) / (amount[..., None] + prior_count)
+    prior_mass = defaults.ATLAS_WEIGHT_PSEUDOCOUNT
+    logp = np.log((amount + prior_mass) / (count[:, None] + MODES * prior_mass))
     return Atlas(modes.astype(np.float32),logp.astype(np.float32),covariance)
 
 
@@ -175,7 +182,9 @@ class AtlasModel:
         chart = VisualMap.fit(bank, VIEWS)
         points = chart.encode(bank)
         attrs = np.asarray(descriptors, dtype=np.float64)
-        vectors = np.c_[np.sqrt(.45) * unit(attrs), np.sqrt(.55) * unit(np.sqrt(np.maximum(attrs, 0.)))]
+        raw_weight, root_weight = defaults.CLS_DESCRIPTOR_WEIGHTS
+        vectors = np.c_[np.sqrt(raw_weight) * unit(attrs),
+                        np.sqrt(root_weight) * unit(np.sqrt(np.maximum(attrs, 0.)))]
         mixture = fit_atlas(points, labels, seen, unseen, vectors @ vectors.T)
         known = empirical_atlas(points, labels, seen, mixture.variance)
         ridge = ridge_transfer(bank, labels, descriptors, seen, unseen, options.visual_ridge, options.semantic_ridge)
@@ -205,12 +214,14 @@ def refine(graph, primary, evidence, geometry, options):
     if options.edge_reliability:
         graph = graph.copy()
         row, col = graph.nonzero()
-        support = .20 + .80 * expit(-domain / 6.)
+        support_floor, support_span = defaults.ATLAS_EDGE_RELIABILITY_WEIGHTS
+        support = support_floor + support_span * expit(-domain / defaults.ATLAS_DOMAIN_TEMPERATURE)
         graph.data *= support[row] * support[col]
     count = anchor_budget(*unary.shape, geometry.atlas_fraction)
-    seeds = choose_anchors(unary, typical, graph, count, preference=.70, diverse=True)
-    paths = rank_rows(path_evidence(graph, seeds, exponent=1.5))
-    guide = rank_rows(.35 * rank_rows(unary) + .65 * paths)
+    seeds = choose_anchors(unary, typical, graph, count, preference=defaults.ANCHOR_MARGIN_WEIGHT, diverse=True)
+    paths = rank_rows(path_evidence(graph, seeds, exponent=defaults.PATH_EXPONENT))
+    unary_weight, path_weight = defaults.ATLAS_GUIDE_WEIGHTS
+    guide = rank_rows(unary_weight * rank_rows(unary) + path_weight * paths)
     reference = rank_rows(primary)
     difference = guide - reference
     if not options.shortlist:

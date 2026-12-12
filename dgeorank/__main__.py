@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 from threadpoolctl import threadpool_limits
 
-from .config import DATASETS, PROTOCOLS, Routing, load_config, settings
+from .config import DATASETS, PROFILES, PROTOCOLS, Routing, load_config, settings
 from .data import read_cache, read_metadata, write_npz
 from .graph import class_weights
 from .inference import fit, predict
@@ -48,8 +48,8 @@ def read_query(bank, meta, protocol):
     return {k: v[match] for k, v in bank.items()}, meta["unseen_ids"], match
 
 
-def evaluate(args):
-    config = load_config(args.dataset)
+def run_inference(args):
+    config = load_config(args.dataset, args.profile)
     geometry, atlas_options, routing = settings(config, args.protocol)
     if args.routing:
         routing = Routing.from_record(json.loads(args.routing.read_text(encoding="utf-8")))
@@ -66,18 +66,28 @@ def evaluate(args):
                          compare_readouts=args.compare_readouts)
     if args.predictions:
         write_npz(args.predictions, ids=ids, **result)
-    with np.load(args.data / "test_truth.npz", allow_pickle=False) as truth:
-        np.testing.assert_array_equal(truth["ids"], meta["test_ids"])
-        labels = truth["labels"][use]
-    summary = score(labels, result["prediction"], meta["seen"], args.protocol)
-    if args.protocol == "GZSL":
-        summary["AUSUC"] = ausuc(labels, meta["seen"], result)
+    return config["candidate_ids"][args.protocol], meta["test_ids"], use, meta["seen"], result
+
+
+def evaluate(args):
+    candidate, test_ids, use, seen, result = run_inference(args)
     report = {"dataset": args.dataset, "protocol": args.protocol,
-              "accuracy_percent": {k: round(100 * v, 6) for k, v in summary.items()}}
+              "profile": args.profile, "candidate_id": candidate}
+    if args.command == "predict":
+        report["predictions"] = str(args.predictions)
+        print(json.dumps(report, indent=2))
+        return
+    with np.load(args.data / "test_truth.npz", allow_pickle=False) as truth:
+        np.testing.assert_array_equal(truth["ids"], test_ids)
+        labels = truth["labels"][use]
+    summary = score(labels, result["prediction"], seen, args.protocol)
+    if args.protocol == "GZSL":
+        summary["AUSUC"] = ausuc(labels, seen, result)
+    report["accuracy_percent"] = {k: round(100 * v, 6) for k, v in summary.items()}
     if args.compare_readouts:
         report["readouts_percent"] = {
             key.split("/")[1]: {k: round(100 * v, 6) for k, v in
-                                 score(labels, result[key], meta["seen"], args.protocol).items()}
+                                 score(labels, result[key], seen, args.protocol).items()}
             for key in result if key.startswith("readout/")
         }
     print(json.dumps(report, indent=2, allow_nan=False))
@@ -88,18 +98,21 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     config = commands.add_parser("config")
     config.add_argument("dataset", choices=DATASETS)
-    run = commands.add_parser("evaluate")
-    run.add_argument("dataset", choices=DATASETS)
-    run.add_argument("protocol", choices=PROTOCOLS)
-    run.add_argument("--data", type=Path, required=True)
-    run.add_argument("--predictions", type=Path)
-    run.add_argument("--routing", type=Path)
-    run.add_argument("--threads", type=int, default=1)
-    run.add_argument("--without-atlas", action="store_true")
-    run.add_argument("--compare-readouts", action="store_true")
+    config.add_argument("--profile", choices=PROFILES, default="main")
+    for name in ("evaluate", "predict"):
+        run = commands.add_parser(name)
+        run.add_argument("dataset", choices=DATASETS)
+        run.add_argument("protocol", choices=PROTOCOLS)
+        run.add_argument("--profile", choices=PROFILES, default="main")
+        run.add_argument("--data", type=Path, required=True)
+        run.add_argument("--predictions", type=Path, required=name == "predict")
+        run.add_argument("--routing", type=Path)
+        run.add_argument("--threads", type=int, default=1)
+        run.add_argument("--without-atlas", action="store_true")
+        run.add_argument("--compare-readouts", action="store_true")
     args = parser.parse_args()
     if args.command == "config":
-        print(json.dumps(load_config(args.dataset), indent=2))
+        print(json.dumps(load_config(args.dataset, args.profile), indent=2))
     else:
         if args.threads < 1:
             parser.error("threads must be positive")
